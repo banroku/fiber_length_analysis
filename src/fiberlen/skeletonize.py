@@ -15,10 +15,15 @@ def skeletonize(img_for_skeletonized: np.ndarray) -> np.ndarray:
     # Fast path: scikit-image (Cython implementation)
     try:
         from skimage.morphology import skeletonize as _sk_skeletonize
-        return _sk_skeletonize(img).astype(bool)
+        sk = _sk_skeletonize(img).astype(bool)
     except Exception:
         # Fallback: keep your pure-numpy Zhang-Suen (with a correctness fix)
         return _zhang_suen_numpy(img)
+
+    # Keep the NumPy fallback usable when scikit-image is unavailable.
+    from .restore_junction import restore_junction
+
+    return restore_junction(img, sk) if img.ndim == 2 else sk
 
 
 def _zhang_suen_numpy(img_bool: np.ndarray) -> np.ndarray:
