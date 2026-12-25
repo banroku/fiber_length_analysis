@@ -30,29 +30,24 @@ def noize_elimination(img_binarized: np.ndarray, eliminate_length: int) -> np.nd
     -------
     img_for_skeletonized : bool ndarray
     """
-    bw = np.asarray(img_binarized)
-
-    if bw.dtype != np.uint8:
-        bw_u8 = (bw != 0).astype(np.uint8)
-    else:
-        bw_u8 = (bw != 0).astype(np.uint8)
-
+    foreground = np.asarray(img_binarized) != 0
     elim = int(eliminate_length)
-    if elim <= 0:
-        return (bw_u8 != 0)
+    if elim <= 1:
+        # すべての前景成分は幅・高さともに1px以上。
+        return foreground
 
-    num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(bw_u8, connectivity=8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(
+        foreground.astype(np.uint8), connectivity=8
+    )
 
-    cleaned = np.zeros_like(bw_u8, dtype=np.uint8)
-
-    # label 0 は背景なので 1 から開始
-    for label in range(1, num_labels):
-        x = stats[label, cv2.CC_STAT_LEFT]
-        y = stats[label, cv2.CC_STAT_TOP]
-        w = stats[label, cv2.CC_STAT_WIDTH]
-        h = stats[label, cv2.CC_STAT_HEIGHT]
-
-        if (w >= elim) or (h >= elim):
-            cleaned[labels == label] = 1
-
-    return cleaned.astype(np.bool_, copy=False)
+    # ラベルごとの判定をまとめて行い、画像全体の反復走査を避ける。
+    keep = (stats[:, cv2.CC_STAT_WIDTH] >= elim) | (stats[:, cv2.CC_STAT_HEIGHT] >= elim)
+    keep[0] = False  # 背景
+    if keep[1:].all():
+        return foreground
+    count = np.count_nonzero(keep)
+    if count == 1:
+        return (labels == int(keep.argmax())).reshape(foreground.shape)
+    if count == 0:
+        return np.zeros_like(foreground)
+    return keep[labels].reshape(foreground.shape)
