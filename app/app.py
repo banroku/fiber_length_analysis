@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
-from fiberlen.config import CFG, Config
+from fiberlen.config import Config
 from fiberlen.load_img import load_img
 from fiberlen.config_io import save_cfg_json, load_cfg_json
 from fiberlen.subtract_background import subtract_background
-from fiberlen.calc_otsu_threshold import calc_otsu_threshold
+from fiberlen.calc_otsu_threshold import calc_otsu_threshold, recommend_threshold
 from fiberlen.binarize import binarize
 from fiberlen.noize_elimination import noize_elimination
 from fiberlen.skeletonize import skeletonize
@@ -75,16 +75,10 @@ def fibers_to_lengths_um(fibers, um_per_px: float) -> np.ndarray:
     return np.array([float(f.length_px) * float(um_per_px) for f in fibers], dtype=float)
 
 
-def compute_upper(
-    img_path: str,
-    cfg: Config,
-):
-    img_raw01 = load_img(img_path, cfg.background_is_dark)
-    img_pre01 = subtract_background(img_raw01, cfg.blur_sigma_px)
-    img_bin = binarize(img_pre01, cfg.threshold)
-    thr_otsu = float(calc_otsu_threshold(img_pre01))
-
-    return img_raw01, img_pre01, img_bin, thr_otsu
+def compute_upper(img_path: str, cfg: Config):
+    raw = load_img(img_path, cfg.background_is_dark)
+    pre = subtract_background(raw, cfg.blur_sigma_px)
+    return pre, recommend_threshold(pre), calc_otsu_threshold(pre)
 
 
 def compute_middle_and_save(
@@ -157,19 +151,9 @@ def compute_lower_and_save(
         fibers_filtered=fibers_filtered,
     )
 
-#cfg = CFG
-# ----------------------------
-# Session state (for fixed layout)
-# ----------------------------
-if "file_id" not in st.session_state:
-    st.session_state.file_id = None
-if "threshold" not in st.session_state:
-    st.session_state.threshold = None
 if "cfg" not in st.session_state:
-    st.session_state.cfg = CFG 
+    st.session_state.cfg = Config()
 
-
-# ----------------------------
 # Sidebar: file uploader at top
 # ----------------------------
 st.sidebar.header("Data")
@@ -188,21 +172,14 @@ uploaded_cfg = st.sidebar.file_uploader(
     type="json",
 )
 
-if uploaded_cfg is not None:
-    # 一時ファイルに保存
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".json") as tmp:
-        tmp.write(uploaded_cfg.read())
-        tmp_path = tmp.name
-
-    # dataclass として復元
-    loaded_cfg = load_cfg_json(Config, tmp_path)
-
-    # session_state に差し替え
-    st.session_state.cfg = loaded_cfg
-    #cfg = loaded_cfg
-   
-    # cfgに代入したら、uploaded_cfgのフラグは落とす
-    uploaded_cfg = None
+settings_id = _file_id_from_bytes(uploaded_cfg.getvalue()) if uploaded_cfg else None
+new_settings = settings_id is not None and settings_id != st.session_state.get("settings_id")
+if new_settings:
+    with tempfile.TemporaryDirectory() as td:
+        config_path = Path(td) / "settings.json"
+        config_path.write_bytes(uploaded_cfg.getvalue())
+        st.session_state.cfg = load_cfg_json(Config, str(config_path))
+st.session_state.settings_id = settings_id
 
 cfg = st.session_state.cfg
 
@@ -229,23 +206,64 @@ cfg.blur_sigma_px = float(
     )
 )
 
-cfg.threshold_otsu = float("nan")
-
-cfg.threshold = float(
+cfg.um_per_px = float(
     st.sidebar.number_input(
-        "**threshold:** (0 ot 1)",
-        value=float(st.session_state.threshold)
-        if (st.session_state.threshold is not None)
-        else float(st.session_state.cfg.threshold),
-        step=0.01,
-        min_value=0.0,
-        max_value=1.0,
+        "**um_per_px:**  \n setting scale here",
+        value=float(st.session_state.cfg.um_per_px),
+        step=0.1,
         format="%.2f",
     )
 )
 
-threshold_otsu_line_ph = st.sidebar.empty()
-threshold_otsu_line_ph.write("threshold_otsu (recommended): (computing...)")
+cfg.post_eliminate_length_um = float(
+    st.sidebar.number_input(
+        "**post_eliminate_length_um**  \n remove fibers below this length from statistics",
+        value=float(st.session_state.cfg.post_eliminate_length_um),
+        step=5.0,
+        format="%.0f",
+    )
+)
+
+# 画像または背景補正条件が変わったときだけ自動計算し、手動で変更した値を保つ。
+new_image = False
+if uploaded is None:
+    st.session_state.upper_cache = None
+else:
+    file_bytes = uploaded.getvalue()
+    tag = Path(uploaded.name).stem
+    key = (
+        _file_id_from_bytes(file_bytes), cfg.background_is_dark, cfg.blur_sigma_px,
+    )
+    cache = st.session_state.get("upper_cache")
+    if cache is None or cache[0] != key:
+        new_image = cache is None or cache[0][0] != key[0]
+        with tempfile.TemporaryDirectory() as td:
+            image_path = Path(td) / Path(uploaded.name).name
+            image_path.write_bytes(file_bytes)
+            with st.spinner("二値化閾値を最適化しています…"):
+                img_pre01, recommended, otsu = compute_upper(str(image_path), cfg)
+        st.session_state.upper_cache = (key, img_pre01, recommended, otsu)
+        st.session_state.threshold_input = recommended
+        st.session_state.middle_cache = None
+        st.session_state.lower_cache = None
+    else:
+        _, img_pre01, recommended, otsu = cache
+
+# 画像を開いたときは自動値を優先。後から設定を読み込んだときは保存値を復元する。
+if "threshold_input" not in st.session_state or (new_settings and not new_image):
+    st.session_state.threshold_input = float(cfg.threshold)
+
+# 同じ前処理画像に対する推奨値は同じなので、ボタンでは保存済みの値を使う。
+if st.sidebar.button("二値化閾値を最適化", disabled=sidebar_disabled,
+                     help="手動調整した閾値を、画像から計算した推奨値に戻します。"):
+    st.session_state.threshold_input = recommended
+
+cfg.threshold = float(st.sidebar.number_input(
+    "**threshold:** (0 to 1)", key="threshold_input",
+    step=0.001, min_value=0.0, max_value=1.0, format="%.5f",
+))
+if uploaded is not None:
+    st.sidebar.caption(f"推奨値 {recommended:.5f}　大津法 {otsu:.5f}")
 
 
 st.sidebar.markdown("---")
@@ -255,7 +273,7 @@ run_middle_button = st.sidebar.button("Eliminate_noise -> skeletonize", disabled
 
 cfg.eliminate_length_px = int(
     st.sidebar.number_input(
-        "**eliminate_length_px:**  \n elminate object with this px*px area before skeletonize",
+        "**eliminate_length_px:**  \n remove objects shorter than this in both width and height (px)",
         value=int(st.session_state.cfg.eliminate_length_px),
         step=1,
     )
@@ -264,33 +282,27 @@ cfg.eliminate_length_px = int(
 st.sidebar.markdown("---")
 st.sidebar.subheader("Generate graph and Histrogram")
 
-run_lower_button = st.sidebar.button("Generate", disabled=sidebar_disabled)
+if uploaded is not None:
+    middle_key = (key, cfg.threshold, cfg.eliminate_length_px)
+    # スケールや測長下限を変えても二値化と細線化はそのまま使える。
+    measurement_key = (cfg.um_per_px, cfg.post_eliminate_length_um)
+    if st.session_state.get("measurement_key") != measurement_key:
+        st.session_state.measurement_key = measurement_key
+        st.session_state.lower_cache = None
+    if st.session_state.get("middle_key") != middle_key:
+        st.session_state.middle_key = middle_key
+        st.session_state.middle_cache = None
+        st.session_state.lower_cache = None
 
-cfg.um_per_px = float(
-    st.sidebar.number_input(
-        "**um_per_px:**  \n setting scale here",
-        value=float(st.session_state.cfg.um_per_px),
-        step=0.1,
-        format="%.2f",
-    )
-)
-    
-cfg.post_eliminate_length_um = float(
-    st.sidebar.number_input(
-        "**post_eliminate_length_um**  \n remove fibers less than this length from statistics",
-        value=float(st.session_state.cfg.post_eliminate_length_um),
-        step=5.0 if sidebar_disabled else 5.0,
-        format="%.0f" if sidebar_disabled else "%.0f",
-    )
-)
-    
+generate_button = st.sidebar.empty()
+
 with st.sidebar.expander("Graph and Histrogram settings", expanded=False):
     cfg.hist_min_um = float(
         st.number_input(
             "**hist_min_um:**",
             value=float(st.session_state.cfg.hist_min_um),
             step=10.0,
-            format="%.0f" if sidebar_disabled else "%.0f",
+            format="%.0f",
         )
     )
     
@@ -299,7 +311,7 @@ with st.sidebar.expander("Graph and Histrogram settings", expanded=False):
             "**hist_max_um:**",
             value=float(st.session_state.cfg.hist_max_um),
             step=10.0,
-            format="%.0f" if sidebar_disabled else "%.0f",
+            format="%.0f",
         )
     )
     cfg.hist_bins = int(
@@ -376,7 +388,7 @@ with st.sidebar.expander("kink_cut.py", expanded=False):
             "**cut_angle:**  \n cut object at a kink over this angle in degree",
             value=float(st.session_state.cfg.cut_angle),
             step=1.0 if sidebar_disabled else 1.0,
-            format="%.0f" if sidebar_disabled else "%.0f",
+            format="%.0f",
         )
     )
 
@@ -387,7 +399,7 @@ with st.sidebar.expander("pairing.py", expanded=False):
             "**pairing_angle_max:**  \n connect object joined below this angle in degree",
             value=float(st.session_state.cfg.pairing_angle_max),
             step=1.0 if sidebar_disabled else 1.0,
-            format="%.0f" if sidebar_disabled else "%.0f",
+            format="%.0f",
         )
     )
     
@@ -480,36 +492,6 @@ if uploaded is None: st.stop()
 
 
 # ----------------------------
-# With file: prepare temp path
-# ----------------------------
-file_bytes = uploaded.getvalue()
-file_id = _file_id_from_bytes(file_bytes)
-tag = Path(uploaded.name).stem
-
-tmpdir = tempfile.TemporaryDirectory()
-tmp_path = Path(tmpdir.name) / uploaded.name
-tmp_path.write_bytes(file_bytes)
-
-# new image -> reset caches and threshold default
-if st.session_state.file_id != file_id:
-    st.session_state.file_id = file_id
-    st.session_state.threshold = None
-    st.session_state.upper_cache = None
-    st.session_state.lower_cache = None
-    st.session_state.middle_cache = None
-
-# ----------------------------
-# Upper compute (auto-update)
-# ----------------------------
-img_raw01, img_pre01, img_bin, threshold_otsu  = compute_upper(str(tmp_path), cfg)
-
-threshold_otsu_line_ph.write(f"threshold_otsu (recommended): {threshold_otsu:.3f}")
-
-# # Initialize threshold from Otsu once per new image, then rerun so the sidebar reflects it.
-# if st.session_state.threshold is None:
-#     st.session_state.threshold = float(threshold_otsu - 0.02)
-#     st.rerun()
-
 img_bin = binarize(img_pre01, cfg.threshold)
 
 disp_img_01.image(crop_center(img_pre01, 800), clamp=True)
@@ -519,9 +501,11 @@ disp_img_02.image(crop_center((img_bin.astype(np.uint8) * 255), 800))
 # compute middle only on button; placeholders exist from startup
 # ----------------------------
 if run_middle_button:
+    st.session_state.lower_cache = None
     st.session_state.middle_cache = compute_middle_and_save(img_bin, cfg)
 
 res_middle = st.session_state.middle_cache
+run_lower_button = generate_button.button("Generate", disabled=res_middle is None)
 
 # ----------------------------
 # compute lower only on button; placeholders exist from startup
@@ -643,5 +627,3 @@ if res is not None:
         file_name=f"{tag}_labeled.png",
         mime="image/png",
     )
-
-tmpdir.cleanup()
