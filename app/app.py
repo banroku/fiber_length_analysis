@@ -40,17 +40,41 @@ def _file_id_from_bytes(b: bytes) -> str:
     return hashlib.sha1(b).hexdigest()[:12]
 
 
-def crop_center(img: np.ndarray, size: int = 800) -> np.ndarray:
-    if img.ndim < 2:
-        return img
-    h, w = img.shape[0], img.shape[1]
-    if h <= size and w <= size:
-        return img
-    r0 = max(0, (h - size) // 2)
-    c0 = max(0, (w - size) // 2)
-    r1 = min(h, r0 + size)
-    c1 = min(w, c0 + size)
-    return img[r0:r1, c0:c1, ...]
+def preview_area(image, image_id):
+    """全工程のプレビューに共通の表示範囲を返す。解析と保存には使わない。"""
+    height, width = image.shape[:2]
+    mode, horizontal, vertical = st.columns(3)
+    size = mode.selectbox(
+        "表示範囲", [0, 800, 400, 200], index=1,
+        format_func=lambda n: "全体" if n == 0 else f"拡大（{n} × {n} px）",
+    )
+
+    # 左上を原点とし、画像の右端・下端でも表示範囲がはみ出さないようにする。
+    # 全体表示中も位置を記憶して、拡大に戻したとき同じ場所を確認できるようにする。
+    max_x = max(0, width - size)
+    max_y = max(0, height - size)
+    x_percent = horizontal.slider(
+        "左右の位置（%）", 0, 100, 50, key=f"view_x_{image_id}",
+        disabled=size == 0 or max_x == 0,
+    )
+    y_percent = vertical.slider(
+        "上下の位置（%）", 0, 100, 50, key=f"view_y_{image_id}",
+        disabled=size == 0 or max_y == 0,
+    )
+    if size == 0:
+        x, y = 0, 0
+        right, bottom = width, height
+    else:
+        x = max_x * x_percent // 100
+        y = max_y * y_percent // 100
+        right = min(width, x + size)
+        bottom = min(height, y + size)
+
+    st.caption(
+        f"表示位置（左上） X={x}, Y={y}　表示サイズ {right-x} × {bottom-y} px"
+        f"　解析・保存は画像全体（{width} × {height} px）"
+    )
+    return np.s_[y:bottom, x:right]
 
 
 def weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
@@ -447,6 +471,9 @@ st.sidebar.download_button(
 blank_gray = np.zeros((800, 800), dtype=np.uint8)
 blank_rgb = np.zeros((800, 800, 3), dtype=np.uint8)
 
+if uploaded is not None:
+    view = preview_area(img_pre01, key[0])
+
 st.subheader("Preprocess")
 u1, u2, u3 = st.columns(3)
 
@@ -494,8 +521,8 @@ if uploaded is None: st.stop()
 # ----------------------------
 img_bin = binarize(img_pre01, cfg.threshold)
 
-disp_img_01.image(crop_center(img_pre01, 800), clamp=True)
-disp_img_02.image(crop_center((img_bin.astype(np.uint8) * 255), 800))
+disp_img_01.image(img_pre01[view], clamp=True, width="stretch")
+disp_img_02.image(img_bin[view].astype(np.uint8) * 255, width="stretch")
 
 # ----------------------------
 # compute middle only on button; placeholders exist from startup
@@ -528,16 +555,16 @@ if res_middle is None:
     
 else:
     img_for_skel = res_middle["img_for_skel"]
-    disp_img_03.image(crop_center((img_for_skel.astype(np.uint8) * 255), 800))
+    disp_img_03.image(img_for_skel[view].astype(np.uint8) * 255, width="stretch")
 
     img_skel = res_middle["img_skel"]
-    disp_img_04.image(crop_center((img_skel.astype(np.uint8) * 255), 800))
+    disp_img_04.image(img_skel[view].astype(np.uint8) * 255, width="stretch")
 
 # ----------------------------
 # Render lower outputs (or keep placeholders if not run yet)
 # ----------------------------
 if not res is None:
-    disp_img_05.image(crop_center(res["img_labeled"], 800))
+    disp_img_05.image(res["img_labeled"][view], width="stretch")
 
     lengths_all = fibers_to_lengths_um(res["fibers_filtered"], um_per_px=float(cfg.um_per_px))
     r0, r1 = float(cfg.hist_min_um), float(cfg.hist_max_um)
