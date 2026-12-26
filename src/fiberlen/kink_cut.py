@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import numpy as np
 
+from fiberlen.convert_to_graph import segment_length_px
 from fiberlen.types import CompressedGraph, Node, NodeKind, Segment, SegmentKind
 
 
@@ -63,9 +64,7 @@ def kink_cut(
         if seg.length_px is not None and seg.length_px > 0.0:
             L = float(seg.length_px)
         else:
-            L = 0.0
-            for (ra, ca0), (rb, cb) in zip(pix[:-1], pix[1:]):
-                L += math.hypot(float(rb - ra), float(cb - ca0))
+            L = segment_length_px(pix)
 
         if D <= 0.0:
             continue
@@ -174,9 +173,7 @@ def kink_cut(
             if len(sub_pixels) < 2:
                 continue
 
-            sub_len = 0.0
-            for (ra, ca0), (rb, cb) in zip(sub_pixels[:-1], sub_pixels[1:]):
-                sub_len += math.hypot(float(rb - ra), float(cb - ca0))
+            sub_len = segment_length_px(sub_pixels)
 
             new_seg = Segment(
                 seg_id=next_seg_id,

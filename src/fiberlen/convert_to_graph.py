@@ -17,6 +17,26 @@ _N8: List[Pixel] = [
 ]
 
 
+def segment_length_px(pixels: List[Pixel]) -> float:
+    """骨格に沿って3ステップずつ進み、各区間の直線距離を合計する。"""
+    step = 3
+    length = 0.0
+    last_index = len(pixels) - 1
+
+    # 斜めの繊維を画素ごとにたどると、階段状の経路で長さを過大評価する。
+    for i in range(0, last_index, step):
+        # 残りが1～2ステップなら、最後の画素までを測る。
+        j = min(i + step, last_index)
+        r0, c0 = pixels[i]
+        r1, c1 = pixels[j]
+
+        dr = r1 - r0
+        dc = c1 - c0
+        length += (dr ** 2 + dc ** 2) ** 0.5
+
+    return length
+
+
 def convert_to_graph(img_skeletonized: np.ndarray, border_margin_px: int) -> CompressedGraph:
     """
     スケルトン画像（bool）から compressed graph を生成する。
@@ -113,25 +133,6 @@ def convert_to_graph(img_skeletonized: np.ndarray, border_margin_px: int) -> Com
             if r < r_lo or c < c_lo or r > r_hi or c > c_hi:
                 return True
         return False
-
-    def segment_length_px(pixels: List[Pixel]) -> float:
-        """骨格に沿って3ステップずつ進み、各区間の直線距離を合計する。"""
-        step = 3
-        length = 0.0
-        last_index = len(pixels) - 1
-
-        # 斜めの繊維を画素ごとにたどると、階段状の経路で長さを過大評価する。
-        for i in range(0, last_index, step):
-            # 残りが1～2ステップなら、最後の画素までを測る。
-            j = min(i + step, last_index)
-            r0, c0 = pixels[i]
-            r1, c1 = pixels[j]
-
-            dr = r1 - r0
-            dc = c1 - c0
-            length += (dr ** 2 + dc ** 2) ** 0.5
-
-        return length
 
     # 各ノードから探索
     for (r, c), start_nid in coord_to_nid.items():

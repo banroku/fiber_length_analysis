@@ -8,6 +8,7 @@ from typing import Dict, List, Set, Tuple
 
 import numpy as np
 
+from fiberlen.convert_to_graph import segment_length_px
 from fiberlen.types import CompressedGraph, Node, NodeKind, Segment, SegmentKind, Pixel
 
 
@@ -95,19 +96,6 @@ def merge_nodes(graph: CompressedGraph, merge_short_seg_px: float) -> Compressed
 
     # 新規node_id発行用
     max_nid = int(max(g.nodes.keys())) if g.nodes else 0
-
-    def _step_len(p0: Pixel, p1: Pixel) -> float:
-        dr = abs(int(p1[0]) - int(p0[0]))
-        dc = abs(int(p1[1]) - int(p0[1]))
-        return 1.4142135623730951 if (dr == 1 and dc == 1) else 1.0
-
-    def _path_len(pxs: List[Pixel]) -> float:
-        if len(pxs) < 2:
-            return 0.0
-        s = 0.0
-        for p0, p1 in zip(pxs[:-1], pxs[1:]):
-            s += _step_len(p0, p1)
-        return float(s)
 
     def _bfs_path(blob_set: Set[Pixel], src: Pixel, dst: Pixel) -> List[Pixel]:
         # blob_set 上で src -> dst の8近傍経路（含む）を返す。失敗時は [src]。
@@ -213,7 +201,7 @@ def merge_nodes(graph: CompressedGraph, merge_short_seg_px: float) -> Compressed
                 seg.end_node = rep_nid
 
             seg.pixels = pxs
-            seg.length_px = _path_len(pxs)
+            seg.length_px = segment_length_px(pxs)
 
     # 最後に degree を SEGMENT だけで再計算して、NodeKind.ENDPOINT/JUNCTION を整える
     deg: Dict[int, int] = {int(nid): 0 for nid, n in g.nodes.items() if n.kind != NodeKind.JUNCTION_ELEMENT}
